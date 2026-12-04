@@ -478,6 +478,35 @@ namespace vamp::binding
                 p, env, settings, rng, ConstrainedLP(std::move(set)), manifold_simplify_message);
         }
 
+        // Interpolates the path to n states and projects every state onto the constraints' manifold, then revalidates
+        // every edge: vamp's interpolate_and_project (simplify.hh) on its own, without simplify's other steps (simplify
+        // first tries the direct start-to-goal connection and returns it, un-interpolated, when that works). solved is
+        // False, and the path the input unchanged, if a projection fails or an edge is in collision.
+        static auto interpolate_constrained(
+            const Path &p,
+            const Env &env,
+            std::size_t n,
+            ConstraintVec constraints,
+            const ConstraintSettings &cs) -> PlanningResult
+        {
+            ConstraintSetT set(std::move(constraints), cs);
+            const ConstrainedLP lp(std::move(set));
+            for (std::size_t i = 0; i < p.size(); ++i)
+            {
+                if (not lp.satisfied(p[i]))
+                {
+                    throw std::invalid_argument("path state " + std::to_string(i) + manifold_simplify_message);
+                }
+            }
+
+            PlanningResult result;
+            result.path = p;
+            result.solved = vamp::planning::interpolate_and_project<Robot>(
+                result.path, n, make_environment<Robot>(env), lp);
+            result.cost = result.path.cost();
+            return result;
+        }
+
         static auto constraint_project(const Cfg &c, ConstraintVec constraints, const ConstraintSettings &cs)
             -> Cfg
         {

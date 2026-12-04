@@ -136,6 +136,18 @@ namespace vamp::binding
             "constraint_settings"_a = vamp::planning::constraint::ConstraintSettings{},
             "Simplification heuristics restricted to the constraint manifold. Raises ValueError "
             "if any path state violates the constraints.");
+        t.def(
+            "interpolate_path",
+            &Traits::interpolate_constrained,
+            "path"_a,
+            "environment"_a,
+            "n"_a,
+            "constraints"_a,
+            "constraint_settings"_a = vamp::planning::constraint::ConstraintSettings{},
+            "Interpolate a path to n states, project every state onto the constraint manifold and "
+            "revalidate every edge (interpolate_and_project). solved is False, and the path the "
+            "input unchanged, if a projection fails or an edge is in collision. Raises ValueError if "
+            "any path state violates the constraints.");
 
         t.def(
             "task_space_rrtc",

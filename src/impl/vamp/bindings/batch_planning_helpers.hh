@@ -66,7 +66,8 @@ namespace vamp::binding
                 }
 
                 auto *results_data = new bool[n];
-                nb::capsule owner(results_data, [](void *p) noexcept { delete[] reinterpret_cast<bool *>(p); });
+                nb::capsule owner(
+                    results_data, [](void *p) noexcept { delete[] reinterpret_cast<bool *>(p); });
 
                 const auto a_view = a.view();
                 const auto b_view = b.view();
@@ -83,8 +84,7 @@ namespace vamp::binding
                         load_configuration<Robot, Configuration>([&](std::size_t d) { return b_view(i, d); });
 
                     results_data[i] =
-                        (not check_bounds or
-                         (in_bounds<Robot>(config_a) and in_bounds<Robot>(config_b))) and
+                        (not check_bounds or (in_bounds<Robot>(config_a) and in_bounds<Robot>(config_b))) and
                         validate(config_a, config_b, env_v);
                 }
 
@@ -144,7 +144,8 @@ namespace vamp::binding
             [](const RowArray &start,
                const RowArray &goal,
                const typename HelperT::EnvironmentInput &environment,
-               const vamp::planning::AORRTCSettings &settings) -> std::vector<typename HelperT::PlanningResult>
+               const vamp::planning::AORRTCSettings &settings)
+                -> std::vector<typename HelperT::PlanningResult>
             {
                 const std::size_t n = start.shape(0);
                 if (goal.shape(0) != n)
@@ -170,7 +171,8 @@ namespace vamp::binding
                     }
 
                     auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
-                    results[i] = HelperT::AORRTC::single(config_start, config_goal, environment, settings, rng);
+                    results[i] =
+                        HelperT::AORRTC::single(config_start, config_goal, environment, settings, rng);
                 }
 
                 return results;
@@ -219,11 +221,12 @@ namespace vamp::binding
                         start_validate.shape(2) >= end_point_range,
                     "start_validate must have shape (batch, 1, >= end_point_range)");
                 require(
-                    num_layers == 1 or
-                        (layer_validate.shape(0) == batch_size and layer_validate.shape(1) >= num_layers - 1 and
-                         layer_validate.shape(2) >= end_point_range and
-                         layer_validate.shape(3) >= end_point_range),
-                    "layer_validate must have shape (batch, layers - 1, >= end_point_range, >= end_point_range)");
+                    num_layers == 1 or (layer_validate.shape(0) == batch_size and
+                                        layer_validate.shape(1) >= num_layers - 1 and
+                                        layer_validate.shape(2) >= end_point_range and
+                                        layer_validate.shape(3) >= end_point_range),
+                    "layer_validate must have shape (batch, layers - 1, >= end_point_range, >= "
+                    "end_point_range)");
                 require(
                     goal_validate.shape(0) == batch_size and goal_validate.shape(1) >= end_point_range and
                         goal_validate.shape(2) >= num_goals,
@@ -253,7 +256,8 @@ namespace vamp::binding
                     typename RRTC::Workspace workspace(settings.max_samples);
                     auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
 
-                    const auto check_connect = [&workspace, &rng, &settings, &env_v](const auto &a, const auto &b)
+                    const auto check_connect =
+                        [&workspace, &rng, &settings, &env_v](const auto &a, const auto &b)
                     {
                         rng->reset();
                         auto result = RRTC::solve(a, b, env_v, settings, rng, workspace);
@@ -271,9 +275,9 @@ namespace vamp::binding
                         }
                     }
 
+                    // Check every edge that touches a new point: new -> any and old -> new.
                     if (num_layers > 1)
                     {
-                        // Check every edge that touches a new point: new -> any and old -> new.
 #ifdef _OPENMP
 #pragma omp for collapse(4) schedule(dynamic, 16) nowait
 #endif

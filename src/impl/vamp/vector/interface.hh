@@ -915,7 +915,8 @@ namespace vamp
                 }
                 else
                 {
-                    Interface::pack(scalar_data.data());
+                    // std::vector storage is not guaranteed to meet SIMD alignment.
+                    Interface::template pack<false>(scalar_data.data());
                 }
             }
         }

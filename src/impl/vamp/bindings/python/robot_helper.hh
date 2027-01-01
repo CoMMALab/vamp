@@ -35,6 +35,8 @@
 #include <nanobind/eigen/dense.h>
 #include <nanobind/ndarray.h>
 
+#include <vamp/bindings/batch_planning_helpers.hh>
+
 #define DEFINE_HAS_METHOD(method_name)                                                                       \
     template <typename T, typename = void>                                                                   \
     struct has_##method_name : std::false_type                                                               \
@@ -627,13 +629,19 @@ namespace vamp::binding
 
 #define PLANNER(name, func, desc, ...)                                                                       \
     MF(name, func::single, desc, "start"_a, "goal"_a, "environment"_a, "settings"_a, "rng"_a);               \
-    MF(name, func::multi, desc, "start"_a, "goal"_a, "environment"_a, "settings"_a, "rng"_a);
+    MF(name, func::multi, desc, "start"_a, "goal"_a, "environment"_a, "settings"_a, "rng"_a);                \
+    bind_planner_batch<Robot, HPA>(                                                                          \
+        submodule,                                                                                           \
+        name "_batch",                                                                                       \
+        "Run " desc " on each start[i] -> goal[i] in parallel, each with a new Halton sampler.",             \
+        &HPA::func::single);
 
         PLANNER("rrtc", RRTC, "RRTConnect");
         PLANNER("prm", PRM, "PRM");
         PLANNER("fcit", FCIT, "FCIT");
         PLANNER("aorrtc", AORRTC, "AORRTC");
         PLANNER("grrtstar", GRRTStar, "GRRTStar");
+        bind_batch_planning_helpers<Robot, HPA>(submodule);
 
         if constexpr (has_set_lows_v<Robot>)
         {

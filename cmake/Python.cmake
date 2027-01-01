@@ -87,6 +87,21 @@ if(VAMP_BUILD_PYTHON_BINDINGS)
     Eigen3::Eigen
   )
 
+  if(VAMP_USE_OPENMP)
+    # FindOpenMP discovers the runtime library from a link step, which the project-wide
+    # STATIC_LIBRARY try_compile setting skips. Without this, the runtime is never linked.
+    set(_vamp_try_compile_target_type ${CMAKE_TRY_COMPILE_TARGET_TYPE})
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    find_package(OpenMP COMPONENTS CXX)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE ${_vamp_try_compile_target_type})
+
+    if(OpenMP_CXX_FOUND)
+      target_link_libraries(_core_ext PRIVATE OpenMP::OpenMP_CXX)
+    else()
+      message(WARNING "OpenMP not found: batched bindings will run single-threaded.")
+    endif()
+  endif()
+
   if($ENV{GITHUB_ACTIONS})
     set(STUB_PREFIX "")
   else()

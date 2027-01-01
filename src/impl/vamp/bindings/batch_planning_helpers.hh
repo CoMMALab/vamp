@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,6 +30,16 @@ namespace vamp::binding
         {
             throw std::runtime_error("chunk_size must be at least 1");
         }
+    }
+
+    // Collision checks write the attachment's pose into the environment, so threads can't share one that has
+    // an attachment. Copies `shared` into `storage` in that case, and otherwise avoids copying (e.g.,
+    // pointclouds).
+    template <typename EnvironmentVector>
+    inline auto thread_environment(const EnvironmentVector &shared, std::optional<EnvironmentVector> &storage)
+        -> const EnvironmentVector &
+    {
+        return shared.attachments ? storage.emplace(shared) : shared;
     }
 
     // Build a configuration from `Robot::dimension` scalars read through `at(d)`.
@@ -155,18 +166,26 @@ namespace vamp::binding
                 const EnvironmentVector env_v(environment);
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, chunk_size)
+#pragma omp parallel
 #endif
-                for (std::size_t i = 0; i < n; ++i)
                 {
-                    const auto config_a =
-                        load_configuration<Robot, Configuration>([&](std::size_t d) { return a_view(i, d); });
-                    const auto config_b =
-                        load_configuration<Robot, Configuration>([&](std::size_t d) { return b_view(i, d); });
+                    std::optional<EnvironmentVector> env_storage;
+                    const auto &env = thread_environment(env_v, env_storage);
 
-                    results_data[i] =
-                        (not check_bounds or (in_bounds<Robot>(config_a) and in_bounds<Robot>(config_b))) and
-                        validate(config_a, config_b, env_v);
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, chunk_size)
+#endif
+                    for (std::size_t i = 0; i < n; ++i)
+                    {
+                        const auto config_a = load_configuration<Robot, Configuration>(
+                            [&](std::size_t d) { return a_view(i, d); });
+                        const auto config_b = load_configuration<Robot, Configuration>(
+                            [&](std::size_t d) { return b_view(i, d); });
+
+                        results_data[i] = (not check_bounds or
+                                           (in_bounds<Robot>(config_a) and in_bounds<Robot>(config_b))) and
+                                          validate(config_a, config_b, env);
+                    }
                 }
 
                 return nb::ndarray<nb::numpy, bool, nb::shape<-1>, nb::device::cpu>(results_data, {n}, owner);
@@ -253,14 +272,15 @@ namespace vamp::binding
 #pragma omp parallel
 #endif
                 {
+                    std::optional<EnvironmentVector> env_storage;
+                    const auto &env = thread_environment(env_v, env_storage);
                     typename RRTC::SolveScratchBuffer scratch(settings.max_samples);
                     auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
 
-                    const auto check_connect =
-                        [&scratch, &rng, &settings, &env_v](const auto &a, const auto &b)
+                    const auto check_connect = [&scratch, &rng, &settings, &env](const auto &a, const auto &b)
                     {
                         rng->reset();
-                        auto result = RRTC::solve(a, b, env_v, settings, rng, scratch);
+                        auto result = RRTC::solve(a, b, env, settings, rng, scratch);
                         return result.path.size() > 1;
                     };
 

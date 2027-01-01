@@ -8,7 +8,6 @@
 #include <string>
 #include <vector>
 
-#include <vamp/planning/rrtc.hh>
 #include <vamp/planning/validate.hh>
 #include <vamp/random/halton.hh>
 
@@ -19,10 +18,8 @@ namespace vamp::binding
 {
     static constexpr const std::size_t batch_helper_rake = vamp::FloatVectorWidth;
 
-    // Default number of loop iterations an OpenMP thread claims at a time. Affects load balancing only, not
-    // results. Motion checks are cheap, so use larger chunks; RRTC solves are costly, so use smaller ones.
+    // Default number of motions an OpenMP thread claims at a time. Affects load balancing only, not results.
     static constexpr const int motion_chunk_size = 64;
-    static constexpr const int solve_chunk_size = 16;
 
     inline void require_valid_chunk_size(int chunk_size)
     {
@@ -198,160 +195,5 @@ namespace vamp::binding
             "Validate a batch of motions a[i] -> b[i] and return boolean results. Matches "
             "validate_motion, including its check_bounds default. chunk_size is the number of motions a "
             "thread claims at a time; it affects speed only.");
-
-        submodule.def(
-            "incremental_batch_validate_rrtc",
-            [](const nb::ndarray<const float, nb::shape<Robot::dimension>, nb::device::cpu> &start_config,
-               const nb::ndarray<const float, nb::shape<-1, -1, -1, Robot::dimension>, nb::device::cpu>
-                   &batch_layers,
-               const RowArray &goal_configs,
-               nb::ndarray<bool, nb::shape<-1, -1, -1>, nb::device::cpu> &start_validate,
-               nb::ndarray<bool, nb::shape<-1, -1, -1, -1>, nb::device::cpu> &layer_validate,
-               nb::ndarray<bool, nb::shape<-1, -1, -1>, nb::device::cpu> &goal_validate,
-               const typename HelperT::EnvironmentInput &environment,
-               const vamp::planning::RRTCSettings &settings,
-               std::size_t start_point_range,
-               std::size_t end_point_range,
-               int chunk_size)
-            {
-                require_valid_chunk_size(chunk_size);
-
-                using RRTC = vamp::planning::RRTC<Robot, batch_helper_rake, Robot::resolution>;
-
-                const std::size_t batch_size = batch_layers.shape(0);
-                const std::size_t num_layers = batch_layers.shape(1);
-                const std::size_t num_dreams = batch_layers.shape(2);
-                const std::size_t num_goals = goal_configs.shape(0);
-
-                const auto require = [](bool ok, const char *what)
-                {
-                    if (not ok)
-                    {
-                        throw std::runtime_error(std::string("incremental_batch_validate_rrtc: ") + what);
-                    }
-                };
-
-                require(num_layers >= 1, "batch_layers must have at least one layer");
-                require(
-                    start_point_range <= end_point_range and end_point_range <= num_dreams,
-                    "need start_point_range <= end_point_range <= num_dreams");
-                require(
-                    start_validate.shape(0) == batch_size and start_validate.shape(1) >= 1 and
-                        start_validate.shape(2) >= end_point_range,
-                    "start_validate must have shape (batch, 1, >= end_point_range)");
-                require(
-                    num_layers == 1 or (layer_validate.shape(0) == batch_size and
-                                        layer_validate.shape(1) >= num_layers - 1 and
-                                        layer_validate.shape(2) >= end_point_range and
-                                        layer_validate.shape(3) >= end_point_range),
-                    "layer_validate must have shape (batch, layers - 1, >= end_point_range, >= "
-                    "end_point_range)");
-                require(
-                    goal_validate.shape(0) == batch_size and goal_validate.shape(1) >= end_point_range and
-                        goal_validate.shape(2) >= num_goals,
-                    "goal_validate must have shape (batch, >= end_point_range, num_goals)");
-
-                const EnvironmentVector env_v(environment);
-                const auto bl_view = batch_layers.view();
-                const auto gc_view = goal_configs.view();
-                const auto sc_view = start_config.view();
-                auto cs_view = start_validate.view();
-                auto cl_view = layer_validate.view();
-                auto cg_view = goal_validate.view();
-
-                const auto layer_point = [&bl_view](std::size_t b, std::size_t l, std::size_t i)
-                {
-                    return load_configuration<Robot, Configuration>([&](std::size_t d)
-                                                                    { return bl_view(b, l, i, d); });
-                };
-
-                const auto c_s_v =
-                    load_configuration<Robot, Configuration>([&](std::size_t d) { return sc_view(d); });
-
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
-                {
-                    std::optional<EnvironmentVector> env_storage;
-                    const auto &env = thread_environment(env_v, env_storage);
-                    typename RRTC::SolveScratchBuffer scratch(settings.max_samples);
-                    auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
-
-                    const auto check_connect = [&scratch, &rng, &settings, &env](const auto &a, const auto &b)
-                    {
-                        rng->reset();
-                        auto result = RRTC::solve(a, b, env, settings, rng, scratch);
-                        return result.path.size() > 1;
-                    };
-
-#ifdef _OPENMP
-#pragma omp for collapse(2) schedule(dynamic, chunk_size) nowait
-#endif
-                    for (std::size_t b = 0; b < batch_size; ++b)
-                    {
-                        for (std::size_t i = start_point_range; i < end_point_range; ++i)
-                        {
-                            cs_view(b, 0, i) = check_connect(c_s_v, layer_point(b, 0, i));
-                        }
-                    }
-
-                    // Check every edge that touches a new point: new -> any and old -> new.
-                    if (num_layers > 1)
-                    {
-#ifdef _OPENMP
-#pragma omp for collapse(4) schedule(dynamic, chunk_size) nowait
-#endif
-                        for (std::size_t b = 0; b < batch_size; ++b)
-                        {
-                            for (std::size_t l = 0; l < num_layers - 1; ++l)
-                            {
-                                for (std::size_t i = 0; i < end_point_range; ++i)
-                                {
-                                    for (std::size_t j = 0; j < end_point_range; ++j)
-                                    {
-                                        if (i < start_point_range and j < start_point_range)
-                                        {
-                                            continue;
-                                        }
-
-                                        cl_view(b, l, i, j) =
-                                            check_connect(layer_point(b, l, i), layer_point(b, l + 1, j));
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-#ifdef _OPENMP
-#pragma omp for collapse(3) schedule(dynamic, chunk_size) nowait
-#endif
-                    for (std::size_t b = 0; b < batch_size; ++b)
-                    {
-                        for (std::size_t i = start_point_range; i < end_point_range; ++i)
-                        {
-                            for (std::size_t g = 0; g < num_goals; ++g)
-                            {
-                                const auto c_g_v = load_configuration<Robot, Configuration>(
-                                    [&](std::size_t d) { return gc_view(g, d); });
-                                cg_view(b, i, g) = check_connect(layer_point(b, num_layers - 1, i), c_g_v);
-                            }
-                        }
-                    }
-                }
-            },
-            "start_config"_a,
-            "batch_layers"_a,
-            "goal_configs"_a,
-            "start_validate"_a,
-            "layer_validate"_a,
-            "goal_validate"_a,
-            "environment"_a,
-            "settings"_a,
-            "start_point_range"_a,
-            "end_point_range"_a,
-            "chunk_size"_a = solve_chunk_size,
-            "Incrementally fill connectivity arrays for points in [start_point_range, end_point_range) "
-            "using RRTC solve checks. Raises on mismatched array shapes. chunk_size is the number of solves "
-            "a thread claims at a time; it affects speed only.");
     }
 }  // namespace vamp::binding

@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 
+#include <memory>
 #include <vector>
 #include <optional>
 #include <vamp/collision/shapes.hh>
@@ -21,7 +22,8 @@ namespace vamp::collision
         std::vector<Cuboid<DataT>> cuboids;
         std::vector<Cuboid<DataT>> z_aligned_cuboids;
         std::vector<HeightField<DataT>> heightfields;
-        std::vector<CAPT> pointclouds;
+        // Shared between copies of an environment, since they are large and never change once built.
+        std::vector<std::shared_ptr<const CAPT>> pointclouds;
         std::optional<Attachment<DataT>> attachments;
 
         Environment() = default;
@@ -35,7 +37,7 @@ namespace vamp::collision
           , cuboids(other.cuboids.begin(), other.cuboids.end())
           , z_aligned_cuboids(other.z_aligned_cuboids.begin(), other.z_aligned_cuboids.end())
           , heightfields(other.heightfields.begin(), other.heightfields.end())
-          , pointclouds(other.pointclouds.begin(), other.pointclouds.end())
+          , pointclouds(other.pointclouds)
           , attachments(other.template clone_attachments<DataT>())
         {
         }

@@ -633,7 +633,8 @@ namespace vamp::binding
     bind_planner_batch<Robot, HPA>(                                                                          \
         submodule,                                                                                           \
         name "_batch",                                                                                       \
-        "Run " desc " on each start[i] -> goal[i] in parallel, each with a new Halton sampler.",             \
+        "Run " desc " on each start[i] -> goal[i] in parallel, each with a new Halton sampler. "             \
+        "environment is one environment, or a list with one per problem.",                                   \
         &HPA::func::single);
 
         PLANNER("rrtc", RRTC, "RRTConnect");

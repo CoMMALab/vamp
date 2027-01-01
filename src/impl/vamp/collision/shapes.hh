@@ -263,7 +263,8 @@ namespace vamp::collision
         std::size_t xd2;  // image size half
         std::size_t yd2;
 
-        std::vector<float> data;  // flattened row-major data
+        // Flattened row-major data. Shared between copies, since it can be large and never changes.
+        std::shared_ptr<const std::vector<float>> data;
 
         HeightField() = default;
 
@@ -288,7 +289,7 @@ namespace vamp::collision
           , yd(yd)
           , xd2(xd / 2)
           , yd2(yd / 2)
-          , data(data)
+          , data(std::make_shared<const std::vector<float>>(data))
         {
             Shape<DataT>::min_distance = 0;
         }

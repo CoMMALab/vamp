@@ -8,6 +8,7 @@
 
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/pair.h>
+#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/eigen/dense.h>
@@ -106,7 +107,7 @@ void vamp::binding::init_environment(nanobind::module_ &pymodule)
         .def_ro("xs", &vc::HeightField<float>::xs)
         .def_ro("ys", &vc::HeightField<float>::ys)
         .def_ro("zs", &vc::HeightField<float>::zs)
-        .def_ro("data", &vc::HeightField<float>::data);
+        .def_prop_ro("data", [](const vc::HeightField<float> &h) { return *h.data; });
 
     nb::class_<vc::Environment<float>>(pymodule, "Environment")
         .def(nb::init<>())
@@ -158,7 +159,7 @@ void vamp::binding::init_environment(nanobind::module_ &pymodule)
                float r_point)
             {
                 auto start_time = std::chrono::steady_clock::now();
-                e.pointclouds.emplace_back(pc, r_min, r_max, r_point);
+                e.pointclouds.emplace_back(std::make_shared<const vc::CAPT>(pc, r_min, r_max, r_point));
                 return vamp::utils::get_elapsed_nanoseconds(start_time);
             })
         .def(

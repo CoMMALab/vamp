@@ -1,11 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <memory>
-#include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include <vamp/planning/validate.hh>
@@ -13,6 +15,8 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/variant.h>
+#include <nanobind/stl/vector.h>
 
 namespace vamp::binding
 {
@@ -29,14 +33,30 @@ namespace vamp::binding
         }
     }
 
-    // Collision checks write the attachment's pose into the environment, so threads can't share one that has
-    // an attachment. Copies `shared` into `storage` in that case, and otherwise avoids copying (e.g.,
-    // pointclouds).
-    template <typename EnvironmentVector>
-    inline auto thread_environment(const EnvironmentVector &shared, std::optional<EnvironmentVector> &storage)
-        -> const EnvironmentVector &
+    // Either one environment for every row of a batch, or a list with one environment per row.
+    template <typename Environment>
+    using EnvironmentArgument = std::variant<const Environment *, std::vector<const Environment *>>;
+
+    template <typename Environment>
+    inline auto environment_per_row(
+        const EnvironmentArgument<Environment> &argument,
+        std::size_t n,
+        const std::string &name) -> std::vector<const Environment *>
     {
-        return shared.attachments ? storage.emplace(shared) : shared;
+        auto environments = std::holds_alternative<const Environment *>(argument) ?
+                                std::vector<const Environment *>(n, std::get<0>(argument)) :
+                                std::get<1>(argument);
+        if (environments.size() != n)
+        {
+            throw std::runtime_error(name + " expects one environment, or one per row");
+        }
+
+        if (std::find(environments.begin(), environments.end(), nullptr) != environments.end())
+        {
+            throw std::runtime_error(name + " does not accept None as an environment");
+        }
+
+        return environments;
     }
 
     // Build a configuration from `Robot::dimension` scalars read through `at(d)`.
@@ -85,7 +105,7 @@ namespace vamp::binding
             [name = std::string(name), plan](
                 const RowArray &start,
                 const RowArray &goal,
-                const typename HelperT::EnvironmentInput &environment,
+                const EnvironmentArgument<typename HelperT::EnvironmentInput> &environment,
                 const Settings &settings) -> std::vector<typename HelperT::PlanningResult>
             {
                 const std::size_t n = start.shape(0);
@@ -94,6 +114,7 @@ namespace vamp::binding
                     throw std::runtime_error(name + " expects same number of rows in start and goal");
                 }
 
+                const auto environments = environment_per_row(environment, n, name);
                 std::vector<typename HelperT::PlanningResult> results(n);
                 const auto start_view = start.view();
                 const auto goal_view = goal.view();
@@ -114,7 +135,7 @@ namespace vamp::binding
                     // `plan` makes its own copy of the environment. Attachments hold mutable state, so
                     // threads must not share one.
                     auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
-                    results[i] = plan(config_start, config_goal, environment, settings, rng);
+                    results[i] = plan(config_start, config_goal, *environments[i], settings, rng);
                 }
 
                 return results;
@@ -142,7 +163,7 @@ namespace vamp::binding
             "validate_motion_batch",
             [](const RowArray &a,
                const RowArray &b,
-               const typename HelperT::EnvironmentInput &environment,
+               const EnvironmentArgument<typename HelperT::EnvironmentInput> &environment,
                bool check_bounds,
                int chunk_size) -> nb::ndarray<nb::numpy, bool, nb::shape<-1>, nb::device::cpu>
             {
@@ -154,20 +175,22 @@ namespace vamp::binding
                     throw std::runtime_error("validate_motion_batch expects same number of rows in a and b");
                 }
 
+                const auto environments = environment_per_row(environment, n, "validate_motion_batch");
+
                 auto *results_data = new bool[n];
                 nb::capsule owner(
                     results_data, [](void *p) noexcept { delete[] reinterpret_cast<bool *>(p); });
 
                 const auto a_view = a.view();
                 const auto b_view = b.view();
-                const EnvironmentVector env_v(environment);
 
 #ifdef _OPENMP
 #pragma omp parallel
 #endif
                 {
-                    std::optional<EnvironmentVector> env_storage;
-                    const auto &env = thread_environment(env_v, env_storage);
+                    // Attachments hold mutable state, so threads must not share a converted environment.
+                    std::unordered_map<const typename HelperT::EnvironmentInput *, EnvironmentVector>
+                        converted;
 
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic, chunk_size)
@@ -178,6 +201,9 @@ namespace vamp::binding
                             [&](std::size_t d) { return a_view(i, d); });
                         const auto config_b = load_configuration<Robot, Configuration>(
                             [&](std::size_t d) { return b_view(i, d); });
+
+                        const auto &env =
+                            converted.try_emplace(environments[i], *environments[i]).first->second;
 
                         results_data[i] = (not check_bounds or
                                            (in_bounds<Robot>(config_a) and in_bounds<Robot>(config_b))) and
@@ -192,8 +218,8 @@ namespace vamp::binding
             "environment"_a = vamp::collision::Environment<float>(),
             "check_bounds"_a = true,
             "chunk_size"_a = motion_chunk_size,
-            "Validate a batch of motions a[i] -> b[i] and return boolean results. Matches "
-            "validate_motion, including its check_bounds default. chunk_size is the number of motions a "
-            "thread claims at a time; it affects speed only.");
+            "Validate a batch of motions a[i] -> b[i] and return boolean results. Matches validate_motion, "
+            "including its check_bounds default. environment is one environment, or a list with one per "
+            "motion. chunk_size is the number of motions a thread claims at a time; it affects speed only.");
     }
 }  // namespace vamp::binding

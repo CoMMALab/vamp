@@ -23,7 +23,7 @@ namespace vamp::collision
         auto index = ys * a.xd + xs;
         IndexT indices = index.template to<IndexT>();
 
-        auto zh = DataT::gather(a.data.data(), indices);
+        auto zh = DataT::gather(a.data->data(), indices);
         auto zhs = a.zs * zh + a.z;
 
         return z - r - zhs;

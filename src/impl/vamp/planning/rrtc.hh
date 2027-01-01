@@ -20,11 +20,11 @@ namespace vamp::planning
         static constexpr auto dimension = Robot::dimension;
         using RNG = typename vamp::rng::RNG<Robot>;
 
-        // Scratch storage for one solve. Reusing a Workspace across calls (e.g., one per
+        // Scratch storage for one solve. Reusing a SolveScratchBuffer across calls (e.g., one per
         // thread when running many small queries) avoids reallocating it on every solve.
-        struct Workspace
+        struct SolveScratchBuffer
         {
-            explicit Workspace(std::size_t max_samples)
+            explicit SolveScratchBuffer(std::size_t max_samples)
               : capacity(max_samples)
               , buffer(
                     vamp::utils::vector_alloc<float, FloatVectorAlignment, FloatVectorWidth>(
@@ -58,8 +58,8 @@ namespace vamp::planning
             const RRTCSettings &settings,
             typename RNG::Ptr rng) noexcept -> PlanningResult<Robot>
         {
-            Workspace workspace(settings.max_samples);
-            return solve(start, goals, environment, settings, rng, workspace);
+            SolveScratchBuffer scratch(settings.max_samples);
+            return solve(start, goals, environment, settings, rng, scratch);
         }
 
         inline static auto solve(
@@ -68,9 +68,9 @@ namespace vamp::planning
             const collision::Environment<FloatVector<rake>> &environment,
             const RRTCSettings &settings,
             typename RNG::Ptr rng,
-            Workspace &workspace) noexcept -> PlanningResult<Robot>
+            SolveScratchBuffer &scratch) noexcept -> PlanningResult<Robot>
         {
-            return solve(start, std::vector<Configuration>{goal}, environment, settings, rng, workspace);
+            return solve(start, std::vector<Configuration>{goal}, environment, settings, rng, scratch);
         }
 
         inline static auto solve(
@@ -79,7 +79,7 @@ namespace vamp::planning
             const collision::Environment<FloatVector<rake>> &environment,
             const RRTCSettings &settings,
             typename RNG::Ptr rng,
-            Workspace &workspace) noexcept -> PlanningResult<Robot>
+            SolveScratchBuffer &scratch) noexcept -> PlanningResult<Robot>
         {
             PlanningResult<Robot> result;
 
@@ -88,17 +88,17 @@ namespace vamp::planning
 
             constexpr const std::size_t start_index = 0;
 
-            if (workspace.capacity < settings.max_samples)
+            if (scratch.capacity < settings.max_samples)
             {
-                workspace = Workspace(settings.max_samples);
+                scratch = SolveScratchBuffer(settings.max_samples);
             }
 
-            auto &buffer = workspace.buffer;
+            auto &buffer = scratch.buffer;
             const auto buffer_index = [&buffer](std::size_t index) -> float *
             { return buffer.get() + index * Configuration::num_scalars_rounded; };
 
-            auto &parents = workspace.parents;
-            auto &radii = workspace.radii;
+            auto &parents = scratch.parents;
+            auto &radii = scratch.radii;
 
             auto start_time = std::chrono::steady_clock::now();
 

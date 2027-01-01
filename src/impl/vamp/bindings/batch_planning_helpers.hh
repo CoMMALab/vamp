@@ -18,6 +18,19 @@ namespace vamp::binding
 {
     static constexpr const std::size_t batch_helper_rake = vamp::FloatVectorWidth;
 
+    // Default number of loop iterations an OpenMP thread claims at a time. Affects load balancing only, not
+    // results. Motion checks are cheap, so use larger chunks; RRTC solves are costly, so use smaller ones.
+    static constexpr const int motion_chunk_size = 64;
+    static constexpr const int solve_chunk_size = 16;
+
+    inline void require_valid_chunk_size(int chunk_size)
+    {
+        if (chunk_size < 1)
+        {
+            throw std::runtime_error("chunk_size must be at least 1");
+        }
+    }
+
     // Build a configuration from `Robot::dimension` scalars read through `at(d)`.
     // Goes through a padded, aligned buffer so we never read past the end of a
     // tightly-packed numpy row, and works for any stride.
@@ -40,6 +53,71 @@ namespace vamp::binding
         return (configuration <= 1.F).all() and (configuration >= 0.F).all();
     }
 
+    // Bind a batched version of any planner that has a `PlannerHelper::single`. Settings is deduced from
+    // `plan`.
+    template <typename Robot, typename HelperT, typename Settings>
+    inline void bind_planner_batch(
+        nanobind::module_ &submodule,
+        const char *name,
+        const char *description,
+        typename HelperT::PlanningResult (*plan)(
+            const typename HelperT::Type &,
+            const typename HelperT::Type &,
+            const typename HelperT::EnvironmentInput &,
+            const Settings &,
+            typename HelperT::RNG::Ptr))
+    {
+        namespace nb = nanobind;
+        using namespace nb::literals;
+
+        using RowArray = nb::ndarray<const float, nb::shape<-1, Robot::dimension>, nb::device::cpu>;
+
+        submodule.def(
+            name,
+            [name = std::string(name), plan](
+                const RowArray &start,
+                const RowArray &goal,
+                const typename HelperT::EnvironmentInput &environment,
+                const Settings &settings) -> std::vector<typename HelperT::PlanningResult>
+            {
+                const std::size_t n = start.shape(0);
+                if (goal.shape(0) != n)
+                {
+                    throw std::runtime_error(name + " expects same number of rows in start and goal");
+                }
+
+                std::vector<typename HelperT::PlanningResult> results(n);
+                const auto start_view = start.view();
+                const auto goal_view = goal.view();
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
+                for (std::size_t i = 0; i < n; ++i)
+                {
+                    typename HelperT::Type config_start{};
+                    typename HelperT::Type config_goal{};
+                    for (std::size_t d = 0; d < Robot::dimension; ++d)
+                    {
+                        config_start[d] = start_view(i, d);
+                        config_goal[d] = goal_view(i, d);
+                    }
+
+                    // `plan` makes its own copy of the environment. Attachments hold mutable state, so
+                    // threads must not share one.
+                    auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
+                    results[i] = plan(config_start, config_goal, environment, settings, rng);
+                }
+
+                return results;
+            },
+            "start"_a,
+            "goal"_a,
+            "environment"_a,
+            "settings"_a,
+            description);
+    }
+
     template <typename Robot, typename HelperT>
     inline void bind_batch_planning_helpers(nanobind::module_ &submodule)
     {
@@ -57,8 +135,11 @@ namespace vamp::binding
             [](const RowArray &a,
                const RowArray &b,
                const typename HelperT::EnvironmentInput &environment,
-               bool check_bounds) -> nb::ndarray<nb::numpy, bool, nb::shape<-1>, nb::device::cpu>
+               bool check_bounds,
+               int chunk_size) -> nb::ndarray<nb::numpy, bool, nb::shape<-1>, nb::device::cpu>
             {
+                require_valid_chunk_size(chunk_size);
+
                 const std::size_t n = a.shape(0);
                 if (b.shape(0) != n)
                 {
@@ -74,7 +155,7 @@ namespace vamp::binding
                 const EnvironmentVector env_v(environment);
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 64)
+#pragma omp parallel for schedule(dynamic, chunk_size)
 #endif
                 for (std::size_t i = 0; i < n; ++i)
                 {
@@ -94,94 +175,10 @@ namespace vamp::binding
             "b"_a,
             "environment"_a = vamp::collision::Environment<float>(),
             "check_bounds"_a = true,
+            "chunk_size"_a = motion_chunk_size,
             "Validate a batch of motions a[i] -> b[i] and return boolean results. Matches "
-            "validate_motion, including its check_bounds default.");
-
-        submodule.def(
-            "rrtc_batch",
-            [](const RowArray &start,
-               const RowArray &goal,
-               const typename HelperT::EnvironmentInput &environment,
-               const vamp::planning::RRTCSettings &settings) -> std::vector<typename HelperT::PlanningResult>
-            {
-                const std::size_t n = start.shape(0);
-                if (goal.shape(0) != n)
-                {
-                    throw std::runtime_error("rrtc_batch expects same number of rows in start and goal");
-                }
-
-                std::vector<typename HelperT::PlanningResult> results(n);
-                const auto start_view = start.view();
-                const auto goal_view = goal.view();
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1)
-#endif
-                for (std::size_t i = 0; i < n; ++i)
-                {
-                    typename HelperT::Type config_start{};
-                    typename HelperT::Type config_goal{};
-                    for (std::size_t d = 0; d < Robot::dimension; ++d)
-                    {
-                        config_start[d] = start_view(i, d);
-                        config_goal[d] = goal_view(i, d);
-                    }
-
-                    auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
-                    results[i] = HelperT::RRTC::single(config_start, config_goal, environment, settings, rng);
-                }
-
-                return results;
-            },
-            "start"_a,
-            "goal"_a,
-            "environment"_a,
-            "settings"_a,
-            "Run RRTC on a batch of start/goal configurations and return PlanningResult objects.");
-
-        submodule.def(
-            "aorrtc_batch",
-            [](const RowArray &start,
-               const RowArray &goal,
-               const typename HelperT::EnvironmentInput &environment,
-               const vamp::planning::AORRTCSettings &settings)
-                -> std::vector<typename HelperT::PlanningResult>
-            {
-                const std::size_t n = start.shape(0);
-                if (goal.shape(0) != n)
-                {
-                    throw std::runtime_error("aorrtc_batch expects same number of rows in start and goal");
-                }
-
-                std::vector<typename HelperT::PlanningResult> results(n);
-                const auto start_view = start.view();
-                const auto goal_view = goal.view();
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1)
-#endif
-                for (std::size_t i = 0; i < n; ++i)
-                {
-                    typename HelperT::Type config_start{};
-                    typename HelperT::Type config_goal{};
-                    for (std::size_t d = 0; d < Robot::dimension; ++d)
-                    {
-                        config_start[d] = start_view(i, d);
-                        config_goal[d] = goal_view(i, d);
-                    }
-
-                    auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
-                    results[i] =
-                        HelperT::AORRTC::single(config_start, config_goal, environment, settings, rng);
-                }
-
-                return results;
-            },
-            "start"_a,
-            "goal"_a,
-            "environment"_a,
-            "settings"_a,
-            "Run AORRTC on a batch of start/goal configurations and return PlanningResult objects.");
+            "validate_motion, including its check_bounds default. chunk_size is the number of motions a "
+            "thread claims at a time; it affects speed only.");
 
         submodule.def(
             "incremental_batch_validate_rrtc",
@@ -195,8 +192,11 @@ namespace vamp::binding
                const typename HelperT::EnvironmentInput &environment,
                const vamp::planning::RRTCSettings &settings,
                std::size_t start_point_range,
-               std::size_t end_point_range)
+               std::size_t end_point_range,
+               int chunk_size)
             {
+                require_valid_chunk_size(chunk_size);
+
                 using RRTC = vamp::planning::RRTC<Robot, batch_helper_rake, Robot::resolution>;
 
                 const std::size_t batch_size = batch_layers.shape(0);
@@ -253,19 +253,19 @@ namespace vamp::binding
 #pragma omp parallel
 #endif
                 {
-                    typename RRTC::Workspace workspace(settings.max_samples);
+                    typename RRTC::SolveScratchBuffer scratch(settings.max_samples);
                     auto rng = std::make_shared<vamp::rng::Halton<Robot>>();
 
                     const auto check_connect =
-                        [&workspace, &rng, &settings, &env_v](const auto &a, const auto &b)
+                        [&scratch, &rng, &settings, &env_v](const auto &a, const auto &b)
                     {
                         rng->reset();
-                        auto result = RRTC::solve(a, b, env_v, settings, rng, workspace);
+                        auto result = RRTC::solve(a, b, env_v, settings, rng, scratch);
                         return result.path.size() > 1;
                     };
 
 #ifdef _OPENMP
-#pragma omp for collapse(2) schedule(dynamic, 16) nowait
+#pragma omp for collapse(2) schedule(dynamic, chunk_size) nowait
 #endif
                     for (std::size_t b = 0; b < batch_size; ++b)
                     {
@@ -279,7 +279,7 @@ namespace vamp::binding
                     if (num_layers > 1)
                     {
 #ifdef _OPENMP
-#pragma omp for collapse(4) schedule(dynamic, 16) nowait
+#pragma omp for collapse(4) schedule(dynamic, chunk_size) nowait
 #endif
                         for (std::size_t b = 0; b < batch_size; ++b)
                         {
@@ -303,7 +303,7 @@ namespace vamp::binding
                     }
 
 #ifdef _OPENMP
-#pragma omp for collapse(3) schedule(dynamic, 16) nowait
+#pragma omp for collapse(3) schedule(dynamic, chunk_size) nowait
 #endif
                     for (std::size_t b = 0; b < batch_size; ++b)
                     {
@@ -329,7 +329,9 @@ namespace vamp::binding
             "settings"_a,
             "start_point_range"_a,
             "end_point_range"_a,
+            "chunk_size"_a = solve_chunk_size,
             "Incrementally fill connectivity arrays for points in [start_point_range, end_point_range) "
-            "using RRTC solve checks. Raises on mismatched array shapes.");
+            "using RRTC solve checks. Raises on mismatched array shapes. chunk_size is the number of solves "
+            "a thread claims at a time; it affects speed only.");
     }
 }  // namespace vamp::binding
